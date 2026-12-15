@@ -1,0 +1,93 @@
+name: Build do APK (GEMAV Campo)
+
+# Fabrica o GEMAV-Campo.apk sempre que a tela (index.html) ou a casca mudam.
+# A casca Android vem compactada em gemav-mobile.tgz.b64; o preparar.sh monta
+# o projeto com o Capacitor e aplica o que é da GEMAV por cima.
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'index.html'
+      - 'gemav-mobile.tgz.b64'
+      - '.github/workflows/build-apk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publicacao-gemav
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+
+      - uses: actions/setup-java@v5
+        with: { distribution: 'temurin', java-version: '21' }
+
+      - name: Abrir a casca Android
+        run: base64 -d gemav-mobile.tgz.b64 | tar xz
+
+      - name: Instalar dependências
+        working-directory: gemav-mobile
+        run: |
+          npm install --no-audit --no-fund
+          npm install --no-save --no-audit --no-fund typescript
+
+      - name: Montar o projeto Android
+        working-directory: gemav-mobile
+        run: bash preparar.sh
+
+      - name: Ler a versão de dentro do index.html
+        id: ver
+        run: |
+          TELA=$(grep -o "APP_VERSION = '[^']*'" index.html | head -1 | sed "s/.*'\(.*\)'/\1/")
+          echo "tela=$TELA" >> "$GITHUB_OUTPUT"
+          echo "Versão da tela: $TELA"
+
+      - name: Sincronizar com o Capacitor
+        working-directory: gemav-mobile
+        run: npx cap sync android
+
+      - name: Código de versão e build
+        id: codigo
+        working-directory: gemav-mobile/android
+        run: |
+          CODIGO=$(date -u +%y%j%H%M | sed 's/^0*//')
+          echo "codigo=$CODIGO" >> "$GITHUB_OUTPUT"
+          sed -i "s/versionCode [0-9]*/versionCode $CODIGO/" app/build.gradle
+          sed -i "s/versionName \"[^\"]*\"/versionName \"${{ steps.ver.outputs.tela }}\"/" app/build.gradle
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk ../../GEMAV-Campo.apk
+
+      - name: Atualizar o versao.json
+        run: |
+          python3 - << 'PY'
+          import json
+          try: v = json.load(open('versao.json'))
+          except Exception: v = {}
+          tela = "${{ steps.ver.outputs.tela }}"
+          v['versao'] = tela
+          v['appVersion'] = tela
+          v['arquivo'] = 'index.html'
+          v['apkVersionCode'] = int("${{ steps.codigo.outputs.codigo }}")
+          v['apkVersionName'] = tela
+          v['apkUrl'] = "https://gemavsisepsistema-blip.github.io/GEMAV-App/GEMAV-Campo.apk"
+          json.dump(v, open('versao.json', 'w'), indent=2, ensure_ascii=False)
+          PY
+
+      - name: Publicar o .apk e o versao.json
+        run: |
+          git config user.name  'Publicador GEMAV'
+          git config user.email 'actions@github.com'
+          git add GEMAV-Campo.apk versao.json
+          git diff --cached --quiet && echo "Nada novo para publicar." || \
+            (git commit -m "APK ${{ steps.ver.outputs.tela }} (código ${{ steps.codigo.outputs.codigo }})" && git pull --rebase && git push)
