@@ -576,7 +576,7 @@ body.home .top b{color:#fff}
    Companheiro do sistema de Relatório Fotográfico. Funciona offline e
    sincroniza pela mesma tabela na nuvem usada pelo computador.
    ====================================================================== */
-const APP_VERSION = '20261214-001';
+const APP_VERSION = '20261218-001';
 
 /* ======================================================================
    CONFIGURAÇÃO DA NUVEM — preencha UMA VEZ, antes de publicar o app.
@@ -694,6 +694,24 @@ async function entrar(){
   if(!login||!senha){ alerta('lg-err','Informe o usuário e a senha.'); return; }
   const btn=$('lg-btn'); btn.disabled=true; btn.innerHTML='<i class="ti ti-loader-2"></i>Verificando...';
   try{
+    /* Admin: confere a senha no mesmo login do sistema do escritório (perfil
+       "Admin") e guarda neste aparelho, para entrar depois mesmo sem sinal. */
+    if(login==='admin' && navigator.onLine){
+      try{
+        const r=await fetch(NUVEM.url.replace(/\/+$/,'')+'/rest/v1/rpc/gedrem_login',{method:'POST',
+          headers:{apikey:NUVEM.key,Authorization:'Bearer '+NUVEM.key,'Content-Type':'application/json'},
+          body:JSON.stringify({p_name:'Admin',p_password:senha})});
+        if(r.ok){
+          const rows=await r.json();
+          if(!rows.length||!rows[0].ok){ alerta('lg-err','Usuário ou senha incorretos.'); $('lg-pass').value=''; return; }
+          const salt='gemav-admin-'+Date.now();
+          const adm={uid:'usr_admin',login:'admin',nome:'Admin',perfil:'g',equipe:'',ativo:true,salt,
+                     hash:hashSenha(senha,salt),criadoEm:new Date().toISOString(),_ts:Date.now()};
+          const atual=(await dbGetAll('usuarios')).find(x=>(x.login||'').toLowerCase()==='admin');
+          if(atual){ adm.id=atual.id; await _rawPut('usuarios',adm); } else await _rawAdd('usuarios',adm);
+        }
+      }catch(e){ console.warn('login Admin pela nuvem:',e); }
+    }
     let us=await dbGetAll('usuarios');
     if(!us.length && conectado() && navigator.onLine){
       try{ await baixar(); us=await dbGetAll('usuarios'); }catch(e){ console.warn(e); }
