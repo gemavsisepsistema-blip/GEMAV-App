@@ -1,8 +1,10 @@
 name: Build do APK (GEMAV Campo)
 
-# Fabrica o GEMAV-Campo.apk sempre que a tela (index.html) ou a casca mudam.
-# A casca Android vem compactada em gemav-mobile.tgz.b64; o preparar.sh monta
-# o projeto com o Capacitor e aplica o que é da GEMAV por cima.
+# O APK é só a casca: ele baixa a tela (index.html) nova sozinho, sem reinstalar.
+# Por isso o APK só é fabricado de novo quando a CASCA muda (gemav-mobile.tgz.b64)
+# ou quando alguém roda à mão (Actions > Run workflow). Quando só a tela muda, o robô
+# apenas grava a versão nova no versao.json e mantém o mesmo apkVersionCode,
+# então o celular não pede instalação.
 
 on:
   push:
@@ -25,27 +27,67 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+
+      - name: Só a tela mudou?
+        id: tipo
+        run: |
+          CASCA=sim
+          if [ "${{ github.event_name }}" = "push" ] && [ -f GEMAV-Campo.apk ] && \
+             git cat-file -e "${{ github.event.before }}" 2>/dev/null; then
+            MUDOU=$(git diff --name-only "${{ github.event.before }}" "${{ github.sha }}")
+            echo "Arquivos mudados:"; echo "$MUDOU"
+            echo "$MUDOU" | grep -qx 'gemav-mobile.tgz.b64' || CASCA=nao
+          fi
+          echo "casca=$CASCA" >> "$GITHUB_OUTPUT"
+          echo "Fabricar APK novo: $CASCA"
+
+      - name: Só a tela - gravar a versão no versao.json
+        if: steps.tipo.outputs.casca == 'nao'
+        run: |
+          TELA=$(grep -o "APP_VERSION = '[^']*'" index.html | head -1 | sed "s/.*'\(.*\)'/\1/")
+          python3 - "$TELA" << 'PY'
+          import json, sys
+          tela = sys.argv[1]
+          try: v = json.load(open('versao.json'))
+          except Exception: v = {}
+          v['versao'] = tela
+          v['appVersion'] = tela
+          v['arquivo'] = 'index.html'
+          json.dump(v, open('versao.json', 'w'), indent=2, ensure_ascii=False)
+          PY
+          git config user.name  'Publicador GEMAV'
+          git config user.email 'actions@github.com'
+          git add versao.json
+          git diff --cached --quiet && echo "Nada novo." || \
+            (git commit -m "Tela $TELA (sem APK novo)" && git pull --rebase && git push)
 
       - uses: actions/setup-node@v4
+        if: steps.tipo.outputs.casca == 'sim'
         with: { node-version: 22 }
 
       - uses: actions/setup-java@v5
+        if: steps.tipo.outputs.casca == 'sim'
         with: { distribution: 'temurin', java-version: '21' }
 
       - name: Abrir a casca Android
+        if: steps.tipo.outputs.casca == 'sim'
         run: base64 -d gemav-mobile.tgz.b64 | tar xz
 
       - name: Instalar dependências
+        if: steps.tipo.outputs.casca == 'sim'
         working-directory: gemav-mobile
         run: |
           npm install --no-audit --no-fund
           npm install --no-save --no-audit --no-fund typescript
 
       - name: Montar o projeto Android
+        if: steps.tipo.outputs.casca == 'sim'
         working-directory: gemav-mobile
         run: bash preparar.sh
 
       - name: Ler a versão de dentro do index.html
+        if: steps.tipo.outputs.casca == 'sim'
         id: ver
         run: |
           TELA=$(grep -o "APP_VERSION = '[^']*'" index.html | head -1 | sed "s/.*'\(.*\)'/\1/")
@@ -53,10 +95,12 @@ jobs:
           echo "Versão da tela: $TELA"
 
       - name: Sincronizar com o Capacitor
+        if: steps.tipo.outputs.casca == 'sim'
         working-directory: gemav-mobile
         run: npx cap sync android
 
       - name: Código de versão e build
+        if: steps.tipo.outputs.casca == 'sim'
         id: codigo
         working-directory: gemav-mobile/android
         run: |
@@ -69,6 +113,7 @@ jobs:
           cp app/build/outputs/apk/debug/app-debug.apk ../../GEMAV-Campo.apk
 
       - name: Atualizar o versao.json
+        if: steps.tipo.outputs.casca == 'sim'
         run: |
           python3 - << 'PY'
           import json
@@ -85,6 +130,7 @@ jobs:
           PY
 
       - name: Publicar o .apk e o versao.json
+        if: steps.tipo.outputs.casca == 'sim'
         run: |
           git config user.name  'Publicador GEMAV'
           git config user.email 'actions@github.com'
